@@ -10,6 +10,8 @@ import re
 import warnings
 from pathlib import Path
 
+from atlas_water import predict as predict_aqueous
+
 import base64
 import joblib
 import numpy as np
@@ -184,12 +186,6 @@ FARADAY = 96.485  # kJ mol⁻¹ V⁻¹
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 
-def _maccs(mol, bit_id):
-    return int(MACCSkeys.GenMACCSKeys(mol).GetBit(bit_id))
-
-def _ecfp(mol, bit_id, gen):
-    return int(gen.GetFingerprint(mol).GetBit(bit_id))
-
 def atom_count(mol, num):
     return sum(1 for a in mol.GetAtoms() if a.GetAtomicNum() == num)
 
@@ -270,6 +266,10 @@ def compute_features(smiles: str) -> dict:
         "fr_NH2": Fragments.fr_NH2(mol),
     }
 
+    # Reuse each fingerprint within this row. Bit positions and model inputs stay fixed.
+    maccs = MACCSkeys.GenMACCSKeys(mol)
+    ecfp2 = MORGAN_R2.GetFingerprint(mol)
+    ecfp3 = MORGAN_R3.GetFingerprint(mol)
     all_feats = set(E0_FEATURES + ET_FEATURES + OXI_FEATURES + PHI_FEATURES)
     for name in all_feats:
         if name in f:
@@ -279,13 +279,13 @@ def compute_features(smiles: str) -> dict:
         elif name.startswith("EState_VSA") or name.startswith("VSA_EState"):
             f[name] = getattr(EState_VSA, name, lambda m: 0.0)(mol)
         elif name.startswith("MACCS_"):
-            f[name] = _maccs(mol, int(name.split("_", 1)[1]))
+            f[name] = int(maccs.GetBit(int(name.split("_", 1)[1])))
         elif name.startswith("ECFP2_"):
-            f[name] = _ecfp(mol, int(name.split("_", 1)[1]), MORGAN_R2)
+            f[name] = int(ecfp2.GetBit(int(name.split("_", 1)[1])))
         elif name.startswith("ECFP3_"):
-            f[name] = _ecfp(mol, int(name.split("_", 1)[1]), MORGAN_R3)
+            f[name] = int(ecfp3.GetBit(int(name.split("_", 1)[1])))
         elif name.startswith("ECFP_"):
-            f[name] = _ecfp(mol, int(name.split("_", 1)[1]), MORGAN_R2)
+            f[name] = int(ecfp2.GetBit(int(name.split("_", 1)[1])))
 
     return f
 
@@ -299,8 +299,56 @@ def fetch_pubchem(identifier: str) -> dict:
     return r.json()["PropertyTable"]["Properties"][0]
 
 
+# The main E′ column and plot refer only to aqueous D•+ / D. General
+# screening values have an independent column and never enter the plot.
+REDOX_FIELDS = {
+    "E_ox_source": "E′ source / status",
+    "E_ox_doi": "E′ DOI",
+    "E_ox_note": "E′ method or limitation",
+    "E_ox_similarity": "E′ nearest similarity",
+    "E_ox_screen": "General screen (V, medium unverified)",
+    "E_ox_version": "E′ version",
+}
 
 
+def add_oxidation(df, progress):
+    data = {}
+    unique = df["SMILES"].drop_duplicates().tolist()
+    for i, sm in enumerate(unique):
+        progress.progress(int(90 * i / len(unique)), text=f"E′ · {i+1}/{len(unique)}")
+        d = predict_aqueous(sm)
+        obs = d.get("observed") or {}
+        value = d["value"]
+        if d["source"] == "literature":
+            label = "Literature"
+            note = " · ".join([obs["method"], obs["location"], obs["notes"]])
+        elif d["source"] == "model":
+            extrapolated = not (0.59 <= value <= 1.62)
+            label = "Extrapolation" if extrapolated else "Model"
+            note = "Aqueous model. Nearest structure: " + d["nearest"]
+            if extrapolated:
+                note += ". Outside the 0.59–1.62 V aqueous training range."
+        else:
+            label = "Outside domain" if d["domain"] == "outside" or d["smiles"] is None else "Unavailable"
+            note = d["reason"]
+        data[sm] = (value, label, obs.get("doi", ""), note, d["max_similarity"])
+    rows = [data[sm] for sm in df["SMILES"]]
+    for j, key in enumerate(("E_ox_SHE", "E_ox_source", "E_ox_doi", "E_ox_note", "E_ox_similarity")):
+        df[key] = [row[j] for row in rows]
+    for key in ("E_ox_SHE", "E_ox_similarity"):
+        df[key] = pd.to_numeric(df[key], errors="coerce").astype(float)
+    df["E_ox_version"] = "Aq-1 · water vs SHE"
+    df["E_ox_screen"] = np.nan
+    outside = df["E_ox_source"].eq("Outside domain")
+    if outside.any():
+        x = df.loc[outside, OXI_FEATURES].replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        df.loc[outside, "E_ox_screen"] = _model_oxi.predict(_scaler_oxi.transform(x)).astype(float)
+
+
+def oxidation_hover(row):
+    if pd.isna(row.get("E_ox_SHE")):
+        return "E′ (water) unavailable"
+    return f"E′ (water) {row['E_ox_SHE']:.3f} V vs SHE · {row['E_ox_source']}"
 
 
 def build_plot(
@@ -343,7 +391,7 @@ def build_plot(
             text=[f"<b>{r.get('Compound','')}</b><br>"
                   f"ET: {r.get('ET',''):.2f} kJ mol⁻¹<br>"
                   f"Triplet E₀: {r.get('E0_triplet',''):.3f} V<br>"
-                  f"E′: {r.get('E_ox_SHE',''):.3f} V<br>"
+                  f"{oxidation_hover(r)}<br>"
                   f"Phi_ISC: {label}<br>"
                   f"Absorb: {r.get('Absorb_Class','')}"
                   for _, r in sub.iterrows()],
@@ -382,11 +430,11 @@ def build_plot(
                     annotation_position="top left",
                     annotation_font=dict(color=hl_color, size=10),
                 )
-            if not np.isnan(eox_val):
+            if not np.isnan(eox_val) and row_hl.get("E_ox_source") != "Extrapolation":
                 fig.add_vline(
                     x=eox_val,
                     line=dict(color=hl_color, width=1.5, dash="dot"),
-                    annotation_text=f"E′={eox_val:.3f} ({short})",
+                    annotation_text=f"E′(aq)={eox_val:.3f} ({short})",
                     annotation_position="top right",
                     annotation_font=dict(color=hl_color, size=10),
                 )
@@ -429,6 +477,7 @@ def _build_excel_bytes(df: pd.DataFrame, errors: list) -> bytes:
         "No.", "Identifier", "Type", "Name", "SMILES", "InChI",
         "Abundance", "ET (kJ/mol)", "E₀ ground (V)", "E₀ triplet (V)",
         "Phi_ISC class", "Phi_ISC confidence", "E_ox (V SHE)", "Absorb class",
+        *REDOX_FIELDS.values(),
     ]
     ws.append(headers)
     for _, r in df.iterrows():
@@ -447,6 +496,7 @@ def _build_excel_bytes(df: pd.DataFrame, errors: list) -> bytes:
             round(r.get("Phi_ISC_Confidence", np.nan), 4) if pd.notna(r.get("Phi_ISC_Confidence")) else "",
             round(r.get("E_ox_SHE", np.nan), 4) if pd.notna(r.get("E_ox_SHE")) else "",
             r.get("Absorb_Class", ""),
+            *[r[k] if pd.notna(r[k]) else None for k in REDOX_FIELDS],
         ])
 
     if errors:
@@ -837,7 +887,7 @@ model_cards = [
     (m_col1, "E₀", "基态单电子还原电位", "V vs SHE", "Ground-State One-Electron Reduction Potential"),
     (m_col2, "ET", "三线态能量", "kJ mol⁻¹", "Triplet Energy (T1, the lowest state)"),
     (m_col3, "Phi_ISC", "系间窜越量子产率<br><span style='font-size:0.68rem;color:#9ca3af'>low&lt;0.1 · 0.1–0.4 med · &gt;0.4 high</span>", "Low / Med / High", "Inter-System Crossing Quantum Yield"),
-    (m_col4, "E′", "单电子氧化电位", "V vs SHE", "One-Electron Oxidation Potential"),
+    (m_col4, "E′", "水相单电子氧化电位", "V vs SHE", "Aqueous One-Electron Oxidation Potential"),
     (m_col5, "Absorb", "紫外-可见吸光等级<br><span style='font-size:0.68rem;color:#9ca3af'>300–400 nm molar absorptivity (MAE): ≤936 low · 936–4755 med · &gt;4755 high (M⁻¹cm⁻¹)</span>", "Low / Med / High", "UV-Vis Absorption Class"),
 ]
 for col, sym, zh, unit, en_full in model_cards:
@@ -952,7 +1002,7 @@ if run_clicked:
             phi_labels = [PHI_CLASS_LABELS.get(int(c), "unknown") for c in phi_cls]
             df["Phi_ISC_Label"] = phi_labels
             df["Phi_ISC_Confidence"] = confidence
-            df["E_ox_SHE"] = _model_oxi.predict(_scaler_oxi.transform(df[OXI_FEATURES].replace([np.inf, -np.inf], np.nan).fillna(0.0)))
+            add_oxidation(df, bar2)
             df["Absorb_Class"] = "unavailable"
             if G2_PIPELINE.exists():
                 classes = []
@@ -975,9 +1025,11 @@ if run_clicked:
         # Store in session
         st.session_state["pred_df"] = pred_df
         st.session_state["errors"] = errors
+        st.session_state["_hl_cnames"] = []
+        st.session_state.pop("_table_editor", None)
 
 # ── Results ──
-if "pred_df" in st.session_state:
+if "pred_df" in st.session_state and "E_ox_version" in st.session_state["pred_df"]:
     pred_df: pd.DataFrame = st.session_state["pred_df"]
     errors: list = st.session_state.get("errors", [])
 
@@ -1018,6 +1070,7 @@ if "pred_df" in st.session_state:
     disp_out = disp[[
         "_mark", "No.", "Compound", "Identifier", "SMILES",
         "ET", "E0_ground", "E0_triplet", "Phi_ISC_Label", "E_ox_SHE", "Absorb_Class",
+        "E_ox_source",
     ]].copy()
     disp_out = disp_out.rename(columns={
         "Compound": "Name",
@@ -1039,7 +1092,8 @@ if "pred_df" in st.session_state:
         "E0 ground (V)": st.column_config.NumberColumn("E0 ground (V)", format="%.3f", width="small"),
         "E0 triplet (V)": st.column_config.NumberColumn("E0 triplet (V)", format="%.3f", width="small"),
         "Phi_ISC": st.column_config.TextColumn("Phi_ISC", width="small"),
-        "E' (V)": st.column_config.NumberColumn("E' (V)", format="%.3f", width="small"),
+        "E' (V)": st.column_config.NumberColumn("E′ aq (V)", format="%.3f", width="small"),
+        "E_ox_source": st.column_config.TextColumn("E′ source / 来源", width="medium"),
         "Absorb": st.column_config.TextColumn("Absorb", width="small"),
     }
     edited = st.data_editor(
@@ -1048,6 +1102,7 @@ if "pred_df" in st.session_state:
         hide_index=True,
         use_container_width=True,
         height=420,
+        disabled=[k for k in disp_out.columns if k != "_mark"],
         key="_table_editor",
     )
 
@@ -1055,11 +1110,36 @@ if "pred_df" in st.session_state:
     if "_mark" in edited.columns:
         marked_mask = edited["_mark"].astype(bool)
         # Use Compound column from disp (original index preserved)
-        hl_cnames = disp.loc[marked_mask, "Compound"].dropna().tolist()
+        hl_cnames = disp.loc[marked_mask, "Compound"].dropna().drop_duplicates().tolist()
         if hl_cnames != st.session_state.get("_hl_cnames", []):
             st.session_state["_hl_cnames"] = hl_cnames
             st.rerun()
 
+    st.caption(
+        "E′ · Aq-1 · Water vs SHE / 水相单电子氧化电位　"
+        "Literature 文献值 · Model 模型估计 · Extrapolation 超出标定电位范围 · "
+        "Outside domain 适用范围外 · Unavailable 计算未完成"
+    )
+    if disp["E_ox_source"].eq("Extrapolation").any():
+        st.caption("Extrapolations fall outside 0.59–1.62 V and have no reference line. "
+                   "外推值超出水相标定范围，图中不画对应的电位线。")
+    with st.expander("E′ sources and screening estimates / 电位来源与初筛值"):
+        st.write(
+            "Aq-1 uses the neutral donor and its radical cation in water. "
+            "An exact structure match returns a literature value. Other estimates require "
+            "a known scaffold and Morgan similarity ≥0.45. No pH correction is applied."
+            "\n\n水相 E′ 对应中性供体及其自由基阳离子。结构匹配时优先采用文献值，"
+            "其余估计要求骨架已覆盖且相似度至少为 0.45。未作 pH 校正。"
+        )
+        if disp["E_ox_screen"].notna().any():
+            st.caption(
+                "General screen uses the original Atlas estimator outside the aqueous domain. "
+                "Its solvent is unverified. Keep it separate from aqueous E′. "
+                "水相范围外仅提供原模型初筛值，介质未经核实，请勿与水相电位混用。"
+            )
+        details = disp[["No.", "Compound", "E_ox_SHE", *REDOX_FIELDS]].rename(
+            columns={"E_ox_SHE": "E′ aq (V vs SHE)", **REDOX_FIELDS})
+        st.dataframe(details, hide_index=True, use_container_width=True)
     st.divider()
 
     # ── Plot filter controls ──────────────────────────────────────────────────
@@ -1106,7 +1186,9 @@ if "pred_df" in st.session_state:
     exp_out = exp[[
         "No.", "Compound", "Identifier", "SMILES",
         "ET", "E0_ground", "E0_triplet", "Phi_ISC_Label", "E_ox_SHE", "Absorb_Class",
+        *REDOX_FIELDS,
     ]].rename(columns={
+        **REDOX_FIELDS,
         "ET": "ET (kJ mol⁻¹)",
         "E0_ground": "E0 ground (V)",
         "E0_triplet": "E0 triplet (V)",
@@ -1147,7 +1229,7 @@ else:
         "- **ET (kJ mol⁻¹)** — Triplet Energy (T1, the lowest state) / 三线态能量\n"
         "- **Phi_ISC (Low / Med / High)** — Inter-System Crossing Quantum Yield / 系间窜越量子产率\n"
         "  _(Low: Φ < 0.1 · Medium: 0.1–0.4 · High: Φ > 0.4)_\n"
-        "- **E′ (V vs SHE)** — One-Electron Oxidation Potential / 单电子氧化电位\n"
+        "- **E′ (V vs SHE)** — Aqueous One-Electron Oxidation Potential / 水相单电子氧化电位 · Aq-1\n"
         "- **Absorb (Low / Med / High)** — UV-Vis Absorption Class / 紫外-可见吸光等级\n"
         "  _(300–400 nm molar absorptivity (MAE): ≤936 low · 936–4755 med · >4755 high M⁻¹cm⁻¹)_"
     )
