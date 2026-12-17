@@ -51,25 +51,39 @@ streamlit run app.py --server.port 8501
 - `atlas_water.py`, `atlas_water.json` — 水相 E′ 模型与带出处的参考值
 - `oxi_model-added.model` — 仅用于水相范围外的单独初筛列
 
-### Aqueous E′ · Aq-1
+### Aqueous E′ · Aq-2
 
-E′ describes the one-electron couple D•⁺ / D for neutral donors in water, in V vs SHE. The source records preserve the original NHE/SHE notation. This input does not specify pH or determine the dominant protonation state. Solvent, pH, and species should be matched independently before using a potential difference.
+The aqueous endpoint is the potential of the one-electron couple D•⁺/D for a neutral donor in water, in V vs SHE. The reference records preserve the original NHE/SHE notation. Check species, pH, electrode and medium before computing a driving force. No speciation or pH correction is applied.
 
 | Status | Interpretation |
 | --- | --- |
-| Literature | The input structure matches an aqueous reference. See the DOI and method in the details and downloads. |
-| Model | The aqueous regression is used only for a supported neutral aromatic molecule with a known scaffold and maximum radius-2 Morgan Tanimoto similarity ≥0.45. |
-| Extrapolation | The model passed the structural check but the estimate falls outside 0.59–1.62 V. The plot omits its vertical reference line. |
-| Outside domain | The main E′ field is blank. A separate general screening field uses the original Atlas predictor. Its solvent is unverified. |
-| Unavailable | A calculation failed or timed out. No estimated value is substituted. |
+| Literature | An exact structure matches an experimental reference. Thioanisole uses the mean of two documented equilibria. |
+| Derived | A source estimated the neutral radical-cation potential by a thermodynamic cycle. Uncertain radical-cation acidity and reference potentials affect these values. |
+| Compiled | The first one-electron TMPD potential is from a secondary aqueous compilation. |
+| Model | The neutral aromatic donor has a benzene or indole Bemis–Murcko skeleton and radius-2 Morgan Tanimoto similarity ≥0.45 to a water training molecule. |
+| Extrapolation | The estimate passes the structural check and is outside 0.258–1.62 V. The chart omits the vertical reference line. |
+| Outside domain | Aqueous E′ remains blank. The separate general screen has an unverified medium. |
+| Unavailable | A calculation failed or timed out. No value is substituted. |
 
-CSV preserves the original first ten headers. Excel preserves the first fourteen. The E′ column now contains aqueous values only. New columns identify the source, DOI, notes, similarity, a separate general estimate where relevant and the model version. A blank cell indicates missing information. Do not replace blanks with zero or merge the two potential columns.
+**Calibration.** The catalog has 51 aqueous structures, including 10 cycle estimates. The deployed weights were frozen before scoring 11 of the catalog entries. Only 40 water and 80 acetonitrile records (104 distinct structures) contributed to the regression. The two additional aqueous skeletons, guanosine and diphenyl sulfide, have only one example each. Only exact matches are reported on those skeletons. Catalog-only entries do not affect the structural screening threshold.
 
-**Model basis.** Two ridge regressions share the electronic descriptor slopes across water and acetonitrile and use separate solvent intercepts. The calibration used 25 aqueous reference values and 81 acetonitrile records for 91 unique structures. Only the water model is used here. The molecular descriptors use six ETKDGv3 conformers, MMFF94s optimization, vertical GFN2-xTB, GFN1-xTB and IPEA1-xTB energies, and a GFN2 ALPB water correction. The two regressions receive equal weight.
+A robust ridge regression estimates separate solvent intercepts and permits a regularized water-specific slope correction. Relative weights for acetonitrile, cycle-derived water values and TMPD are 0.1, 0.5 and 0.25. The electronic prior is half the sum of the mean vertical ionization energy and the medium-specific solvation shift. Six ETKDGv3 conformers are optimized with MMFF94s. Descriptors include GFN2-xTB, GFN1-xTB and IPEA1-xTB energy differences, the GFN2 ALPB solvent shift and nine structural properties. The inference code evaluates the resulting linear coefficients directly. Only the water fit is served.
 
-**Scope.** The aqueous records span just two Bemis–Murcko skeletons, benzene and indole. The mean absolute regression error was 0.090 V in retrospective scaffold holdouts of the 25 records. Both solvents excluded the held-out skeleton. This calculation bypassed lookups and applicability checks to score every case. It is a model diagnostic, not a prospective accuracy claim. The aqueous sources are [Jonsson et al. 1994](https://doi.org/10.1021/ja00083a030), [Jonsson et al. 1993](https://doi.org/10.1021/j100145a027), [Shen et al. 1987](https://doi.org/10.1021/j100300a039), [Merényi et al. 1988](https://doi.org/10.1021/j100312a029) and [Huie and Neta 1986](https://doi.org/10.1021/j100278a046).
+**Validation against Aq-1.** Fifty configurations were compared on 40 development molecules. Withholding a graph, a source group or a scaffold removes matching graphs from both solvents. Phenol cycles were grouped because they share upstream evidence. All errors below bypass catalog matching. These retrospective comparisons are small and exploratory.
 
-水相 E′ 仅用于中性供体及其自由基阳离子对。未作 pH 校正。命中文献时给出原始出处，其余结果区分模型估计和外推。水相适用范围外的初筛值单独列出，介质未经核实，请勿与水相电位混用。水相训练集仅覆盖苯和吲哚两类骨架，不能据此推断复杂基质中的准确度。
+| Evaluation | n | Aq-1 MAE (V) | Aq-2 MAE (V) |
+| --- | ---: | ---: | ---: |
+| Development, graph held out | 40 | 0.087 | 0.068 |
+| Development, source held out | 40 | 0.088 | 0.078 |
+| Development, scaffold held out | 40 | 0.111 | 0.116 |
+| New structures, all raw estimates | 10 | 0.062 | 0.030 |
+| New structures passing both structural screens | 7 | 0.066 | 0.031 |
+
+The last two rows concern nine new [substituted anilines](https://doi.org/10.1039/P29950000061) and a cycle estimate for [4-hydroxyacetophenone](https://infoscience.epfl.ch/record/290652/files/EPFL_TH8890.pdf#page=104), with the latter contributing substantially to the gain. The full 1995 paper was withheld. One additional molecule had been used in the earlier MeCN fit and was excluded from the new-structure comparison. Assignments in Table 3 were cross-checked against the order of Tables 1–2 and Fig. 1. Omitting the two less certain methyl assignments gives 0.068 and 0.029 V on eight structures. The scaffold result limits extrapolation. These figures do not establish the error for BBOA mixtures, strong acids, rate constants or other Atlas outputs.
+
+The JSON reference entries carry method, location, source and membership in the fit. In particular, see [Guerard et al.](https://doi.org/10.1021/ct4004433), [Platt](https://doi.org/10.3929/ethz-b-000724914) and [the veratryl alcohol study](https://doi.org/10.1021/jp9812482). The downloadable tables preserve the previous columns. Similarity refers to the nearest aqueous training molecule. Treat a blank as missing.
+
+水相 E′ 对应中性供体及其自由基阳离子。51 条参考值中，40 条用于拟合，11 条只供精确匹配。网页和下载表单独标出热力学推导值、汇编值与模型估计。整类骨架留出的误差略有增加，未知分子的估计仍限于苯和吲哚骨架。对强酸、其他质子化状态和复杂颗粒相需另行验证。
 
 ## 团队 | Team
 

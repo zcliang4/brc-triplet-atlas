@@ -320,14 +320,14 @@ def add_oxidation(df, progress):
         obs = d.get("observed") or {}
         value = d["value"]
         if d["source"] == "literature":
-            label = "Literature"
+            label = {"cycle": "Derived", "compilation": "Compiled"}.get(obs["type"], "Literature")
             note = " · ".join([obs["method"], obs["location"], obs["notes"]])
         elif d["source"] == "model":
-            extrapolated = not (0.59 <= value <= 1.62)
+            extrapolated = not (0.258 <= value <= 1.62)
             label = "Extrapolation" if extrapolated else "Model"
             note = "Aqueous model. Nearest structure: " + d["nearest"]
             if extrapolated:
-                note += ". Outside the 0.59–1.62 V aqueous training range."
+                note += ". Outside the 0.258–1.62 V aqueous training range."
         else:
             label = "Outside domain" if d["domain"] == "outside" or d["smiles"] is None else "Unavailable"
             note = d["reason"]
@@ -337,7 +337,7 @@ def add_oxidation(df, progress):
         df[key] = [row[j] for row in rows]
     for key in ("E_ox_SHE", "E_ox_similarity"):
         df[key] = pd.to_numeric(df[key], errors="coerce").astype(float)
-    df["E_ox_version"] = "Aq-1 · water vs SHE"
+    df["E_ox_version"] = "Aq-2 · water vs SHE"
     df["E_ox_screen"] = np.nan
     outside = df["E_ox_source"].eq("Outside domain")
     if outside.any():
@@ -1116,20 +1116,21 @@ if "pred_df" in st.session_state and "E_ox_version" in st.session_state["pred_df
             st.rerun()
 
     st.caption(
-        "E′ · Aq-1 · Water vs SHE / 水相单电子氧化电位　"
-        "Literature 文献值 · Model 模型估计 · Extrapolation 超出标定电位范围 · "
+        "E′ · Aq-2 · Water vs SHE / 水相单电子氧化电位　"
+        "Literature 文献值 · Derived 热力学推导 · Compiled 汇编值 · Model 模型估计 · Extrapolation 超出标定电位范围 · "
         "Outside domain 适用范围外 · Unavailable 计算未完成"
     )
     if disp["E_ox_source"].eq("Extrapolation").any():
-        st.caption("Extrapolations fall outside 0.59–1.62 V and have no reference line. "
+        st.caption("Extrapolations fall outside 0.258–1.62 V and have no reference line. "
                    "外推值超出水相标定范围，图中不画对应的电位线。")
     with st.expander("E′ sources and screening estimates / 电位来源与初筛值"):
         st.write(
-            "Aq-1 uses the neutral donor and its radical cation in water. "
-            "An exact structure match returns a literature value. Other estimates require "
-            "a known scaffold and Morgan similarity ≥0.45. No pH correction is applied."
-            "\n\n水相 E′ 对应中性供体及其自由基阳离子。结构匹配时优先采用文献值，"
-            "其余估计要求骨架已覆盖且相似度至少为 0.45。未作 pH 校正。"
+            "Aq-2 uses the neutral donor and its radical cation in water. "
+            "The 51 references include 10 thermodynamic cycle estimates. "
+            "Model estimates require a benzene or indole scaffold and Morgan similarity ≥0.45 "
+            "to an aqueous training molecule. No pH correction is applied."
+            "\n\n水相 E′ 对应中性供体及其自由基阳离子。51 条参考值中有 10 条来自热力学循环。"
+            "模型估计限于苯或吲哚骨架，且与水相训练分子的相似度至少为 0.45。未作 pH 校正。"
         )
         if disp["E_ox_screen"].notna().any():
             st.caption(
@@ -1229,7 +1230,7 @@ else:
         "- **ET (kJ mol⁻¹)** — Triplet Energy (T1, the lowest state) / 三线态能量\n"
         "- **Phi_ISC (Low / Med / High)** — Inter-System Crossing Quantum Yield / 系间窜越量子产率\n"
         "  _(Low: Φ < 0.1 · Medium: 0.1–0.4 · High: Φ > 0.4)_\n"
-        "- **E′ (V vs SHE)** — Aqueous One-Electron Oxidation Potential / 水相单电子氧化电位 · Aq-1\n"
+        "- **E′ (V vs SHE)** — Aqueous One-Electron Oxidation Potential / 水相单电子氧化电位 · Aq-2\n"
         "- **Absorb (Low / Med / High)** — UV-Vis Absorption Class / 紫外-可见吸光等级\n"
         "  _(300–400 nm molar absorptivity (MAE): ≤936 low · 936–4755 med · >4755 high M⁻¹cm⁻¹)_"
     )

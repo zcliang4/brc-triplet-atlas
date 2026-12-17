@@ -1,7 +1,7 @@
 """Aqueous one-electron oxidation, D radical cation / neutral D, V vs SHE.
 
 Exact matches return their cited values. Other eligible molecules are screened
-by the mean of two ridge models with electronic and structural descriptors.
+by a robust ridge model with electronic and structural descriptors.
 No pH correction, speciation, cross-solvent conversion or legacy fallback.
 """
 import hashlib
@@ -18,7 +18,7 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
-_SHA256 = 'fe3a305198dcf4f41a9eae34e00b5a4e803245276f261c785e38e13a06987675'
+_SHA256 = '9742601388439abc60c683efe4d1e91b090810a4db746f1904a5bd1a8fe156d4'
 _TIMEOUT = 12
 _SLOT = threading.BoundedSemaphore(1)
 
@@ -80,10 +80,12 @@ def predict(smiles):
         return dict(out, reason='Unable to interpret molecular structure')
     try:
         w = _weights()
-        similarity = [len(fp.intersection(f)) / len(fp.union(f)) for f in w['fps']]
-        peak = max(similarity)
+        # Catalog-only matches have no influence on the training neighborhood.
+        peak, idx = max(((len(fp.intersection(f)) / len(fp.union(f)), i)
+                         for i, f in enumerate(w['fps']) if w['library'][i]['in_fit']),
+                        key=lambda item: item[0])
         out.update(max_similarity=round(peak, 4), scaffold_seen=scaffold in w['scaffolds'],
-                   nearest=w['library'][similarity.index(peak)]['name'])
+                   nearest=w['library'][idx]['name'])
         for rec in w['library']:
             if sm == rec['smiles']:
                 return dict(out, domain='catalog', source='literature',
@@ -92,7 +94,7 @@ def predict(smiles):
         return dict(out, reason='Aqueous model data unavailable or inconsistent')
     if not out['scaffold_seen'] or peak < 0.45:
         return dict(out, domain='outside',
-                    reason='Unseen scaffold or Morgan similarity below 0.45')
+                    reason='Insufficient scaffold support or Morgan similarity below 0.45')
     try:
         value = _estimate(sm)
     except subprocess.TimeoutExpired:
@@ -152,21 +154,14 @@ def _calculate(sm):
         return c.singlepoint()
 
     ev = 27.211386246
-    f = dict(NH=rdMolDescriptors.CalcNumHBD(mol), N=(z == 7).sum(), O=(z == 8).sum(),
+    f = dict(NH=rdMolDescriptors.CalcNumHBD(mol), N=(z == 7).sum(), O=(z == 8).sum(), S=(z == 16).sum(),
              arN=sum(a.GetIsAromatic() and a.GetAtomicNum() == 7 for a in mol.GetAtoms()),
              heavy=mol.GetNumHeavyAtoms(), tpsa=rdMolDescriptors.CalcTPSA(mol),
              rings=rdMolDescriptors.CalcNumAromaticRings(mol), logp=Descriptors.MolLogP(mol))
     for method, key in [('GFN2', 'g'), ('IPEA1', 'i'), ('GFN1', 'o')]:
         n, r = calc(method, 0), calc(method, 1)
-        e = n.get('orbital-energies') * ev
-        k = int(np.sum(n.get('orbital-occupations') > 1))
-        f[key+'h'] = -e[k-1]
-        f[key+'gap'] = e[k-1] - e[k-2]
         f[key+'ip'] = (r.get('energy') - n.get('energy')) * ev
         if key == 'g':
-            dq = r.get('charges') - n.get('charges')
-            f.update(loc=dq@dq, qn=dq[z == 7].sum(), qo=dq[z == 8].sum(),
-                     dip=np.linalg.norm(n.get('dipole')))
             f['sol'] = (calc(method, 1, True).get('energy') -
                         calc(method, 0, True).get('energy')) * ev - f['gip']
     fits = _weights()['fits']

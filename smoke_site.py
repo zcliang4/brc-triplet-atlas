@@ -24,6 +24,9 @@ SAMPLES = {
     "3-fluoroanisole": ("3-Fluoroanisole", "COc1cccc(F)c1"),
     "ethanol": ("Ethanol", "CCO"),
 }
+SAMPLES["phenol"] = ("Phenol", "OC1=CC=CC=C1")
+SAMPLES["guaiacol"] = ("Guaiacol", "COc1ccccc1O")
+SAMPLES["hydroquinone"] = ("Hydroquinone", "Oc1ccc(O)cc1")
 SAMPLES["62-53-3"] = SAMPLES["aniline"]
 storage = []
 
@@ -91,7 +94,7 @@ def smoke():
     assert df.Identifier.tolist() == names
     assert at.session_state["errors"][0]["identifier"] == "unresolved"
     assert df.E_ox_source.tolist() == ["Literature", "Model", "Outside domain", "Extrapolation", "Literature"]
-    assert np.allclose(df.E_ox_SHE, [1.02, 1.0865, np.nan, 1.7855, 1.02], atol=.001, equal_nan=True)
+    assert np.allclose(df.E_ox_SHE, [1.02, 1.1053, np.nan, 1.6982, 1.02], atol=.001, equal_nan=True)
     assert df.E_ox_doi.iloc[0] == "10.1021/ja00083a030"
     assert np.allclose(df.E_ox_screen, [np.nan, np.nan, 1.06676, np.nan, np.nan], atol=1e-5, equal_nan=True)
     assert np.allclose(df.ET, [310.400604, 319.283533, 271.363064, 322.810952, 310.400604], atol=1e-5)
@@ -100,12 +103,18 @@ def smoke():
     assert df.Phi_ISC_Label.tolist() == ["medium", "medium", "high", "medium", "medium"]
     assert df.Absorb_Class.tolist() == ["low", "low", "medium", "low", "low"]
     lines = mark(at, [0, 1, 2, 3, 4])
-    assert len(lines) == 2 and any("1.020" in v for v in lines) and any("1.087" in v for v in lines)
+    assert len(lines) == 2 and any("1.020" in v for v in lines) and any("1.105" in v for v in lines)
     at.text_area[0].input("benzophenone\nethanol")
     df = run(at)
     assert df.E_ox_SHE.isna().all() and df.E_ox_screen.notna().all()
     assert not at.session_state["_hl_cnames"]
     assert not mark(at, [0, 1])
+    at.text_area[0].input("phenol\nguaiacol\nhydroquinone")
+    df = run(at)
+    assert df.E_ox_source.tolist() == ["Derived", "Model", "Derived"]
+    assert np.allclose(df.E_ox_SHE, [1.5, 1.3215, 1.07], atol=.001)
+    assert df.E_ox_version.str.startswith("Aq-2").all()
+    assert df.E_ox_doi.iloc[0] == "10.1021/ct4004433"
     upload = AppTest.from_file(str(APP), default_timeout=90).run()
     upload.radio[0].set_value(upload.radio[0].options[1]).run()
     check(upload)
@@ -116,7 +125,7 @@ def smoke():
     df = run(upload)
     assert df.Abundance.tolist() == [.2, .3, .5]
     assert np.allclose(df.E_ox_SHE, [1.02, 1.02, np.nan], equal_nan=True)
-    print("PASS • five endpoints, Aq-1 status and provenance, chart, exclusions, CSV upload, CSV and Excel exports")
+    print("PASS • five endpoints, Aq-2 status and provenance, chart, exclusions, CSV upload, CSV and Excel exports")
 
 
 if __name__ == "__main__":
